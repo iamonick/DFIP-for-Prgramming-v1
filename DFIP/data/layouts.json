@@ -1,0 +1,24 @@
+{
+    "login": [
+      {"name": "forename", "label": "Forename"},
+      {"name": "surname", "label": "Surname"},
+      {"name": "email", "label": "Email"},
+      {"name": "password", "label": "Password", "secret": true}
+    ],
+    "signup": [
+      {"name": "forename", "label": "Forename"},
+      {"name": "surname", "label": "Surname"},
+      {"name": "telephone", "label": "Telephone"},
+      {"name": "email", "label": "Email"},
+      {"name": "organisation", "label": "Organisation"},
+      {"name": "password", "label": "Password", "secret": true}
+    ],
+    "incident": [
+      {"name": "title", "label": "Incident title"},
+      {"name": "incident_type", "label": "Type", "options": ["Data breach", "Malware / Ransomware", "Mobile device", "Insider threat", "Fraud", "Other"]},
+      {"name": "severity", "label": "Severity", "options": ["Critical", "High", "Medium", "Low"]},
+      {"name": "device", "label": "Affected device(s)"},
+      {"name": "incident_date", "label": "Date (YYYY-MM-DD)"},
+      {"name": "description", "label": "Description", "multiline": true}
+    ]
+  }

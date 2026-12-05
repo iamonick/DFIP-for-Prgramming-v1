@@ -1,0 +1,24 @@
+[
+  {
+    "id": "2829571d",
+    "forename": "James",
+    "surname": "Thcos",
+    "email": "jamest@zabka.com",
+    "telephone": "1234567890",
+    "organisation": "gigglemath",
+    "role": "client",
+    "salt": "410c6e9efb2b098862e7ff316caf1208",
+    "hash": "2246feb94e7bc96e12a2b307d69d8bf93c1b87ababa481dd9d95b994414e1d64"
+  },
+  {
+    "id": "a748c08c",
+    "forename": "Eve",
+    "surname": "Expert",
+    "email": "expert@gcsec.com",
+    "telephone": "07000000000",
+    "organisation": "GCSec",
+    "role": "expert",
+    "salt": "2d087a1775d7b32e2ee4d24677d977ea",
+    "hash": "01a9ee21a9e3249deee0b59cc0fed1c9d2307ad6d43821998cbdd91f863d6920"
+  }
+]
