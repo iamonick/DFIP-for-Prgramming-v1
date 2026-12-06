@@ -20,5 +20,16 @@
     "role": "expert",
     "salt": "2d087a1775d7b32e2ee4d24677d977ea",
     "hash": "01a9ee21a9e3249deee0b59cc0fed1c9d2307ad6d43821998cbdd91f863d6920"
+  },
+  {
+    "id": "70e87ddf",
+    "forename": "teste",
+    "surname": "teste",
+    "email": "teste@gcsec.com",
+    "telephone": "07000000000",
+    "organisation": "GCSec",
+    "role": "expert",
+    "salt": "8efa1ac8fd95a9065819eae8a656eeb9",
+    "hash": "e0d289b1e4ccfbbb9d157ada03733df4a220054f0eea05aa5ecf846c6e62260a"
   }
 ]
