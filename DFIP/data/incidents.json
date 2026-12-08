@@ -14,7 +14,7 @@
     "incident_date": "1984-10-02",
     "description": "mouse is ate"
   },
-    {
+  {
     "id": "INC-0002",
     "client_id": "368c79a1",
     "client_name": "Pranith A",
@@ -49,8 +49,8 @@
     "client_id": "78fde64f",
     "client_name": "testc testc",
     "organisation": "test",
-    "status": "Pending",
-    "assigned_to": "",
+    "status": "Resolved",
+    "assigned_to": "teste teste",
     "created": "2026-12-04 10:02",
     "title": "hello",
     "incident_type": "Data breach",

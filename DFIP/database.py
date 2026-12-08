@@ -1,42 +1,81 @@
-"""JSON-backed database: users, incidents and reports."""
+"""Database module for the Digital Forensic Investigation Portal (DFIP).
+
+Stores users, incidents and reports as JSON files inside the ``data``
+folder. It provides functions to load and save those files, to create
+incidents and reports, and to validate the date entered for an incident.
+"""
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-FILES = {n: os.path.join(DATA_DIR, f"{n}.json") for n in ("users", "incidents", "reports")}
+FILES = {
+    name: os.path.join(DATA_DIR, f"{name}.json")
+    for name in ("users", "incidents", "reports")
+}
 
 
 def load(name):
+    """Return the list stored in the named JSON file.
+
+    An empty list is returned if the file is missing or not valid JSON.
+    """
     try:
-        with open(FILES[name], "r", encoding="utf-8") as f:
-            return json.load(f)
+        with open(FILES[name], "r", encoding="utf-8") as file:
+            return json.load(file)
     except (FileNotFoundError, json.JSONDecodeError):
         return []
 
 
 def save(name, data):
+    """Write ``data`` to the named JSON file, creating the folder if needed."""
     os.makedirs(DATA_DIR, exist_ok=True)
-    with open(FILES[name], "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    with open(FILES[name], "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=2)
 
 
 def init():
-    """Create empty files and a demo expert account on first run."""
-    from auth import make_user  # local import avoids circular dependency
+    """Create empty data files and a demo expert account on first run.
+
+    The expert is only created when no expert exists in the user file.
+    """
+    # Imported here to avoid a circular import (auth imports database).
+    from auth import make_user
+
     for name in FILES:
         if not os.path.exists(FILES[name]):
             save(name, [])
     users = load("users")
-    if not any(u["role"] == "expert" for u in users):
-        users.append(make_user("Eve", "Expert", "expert@gcsec.com", "07000000000",
-                               "GCSec", "Expert12345", "expert"))
+    if not any(user["role"] == "expert" for user in users):
+        users.append(make_user(
+            "Eve", "Expert", "expert@gcsec.com", "07000000000",
+            "GCSec", "Expert@123", "expert"))
         save("users", users)
 
 
+def validate_incident_date(text):
+    """Check an incident date typed in the format YYYY-MM-DD.
+
+    Returns None when the date is a real calendar date that is today or
+    earlier. Otherwise returns a message explaining what is wrong.
+    """
+    try:
+        incident_date = datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return "Use the format YYYY-MM-DD with a real calendar date."
+    if incident_date > date.today():
+        return "The incident date cannot be in the future."
+    return None
+
+
 def add_incident(client, fields):
+    """Create a new Pending incident for ``client`` and save it.
+
+    ``fields`` holds the values from the incident form. The new incident
+    dictionary is returned.
+    """
     incidents = load("incidents")
-    inc = {
+    incident = {
         "id": f"INC-{len(incidents) + 1:04d}",
         "client_id": client["id"],
         "client_name": f"{client['forename']} {client['surname']}",
@@ -46,23 +85,33 @@ def add_incident(client, fields):
         "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
         **fields,
     }
-    incidents.append(inc)
+    incidents.append(incident)
     save("incidents", incidents)
-    return inc
+    return incident
 
 
 def add_report(incident_id, expert, findings, recommendations):
+    """Save an expert's report and mark the incident as Resolved."""
     reports = load("reports")
-    reports.append({"incident_id": incident_id, "expert": expert, "findings": findings,
-                    "recommendations": recommendations,
-                    "date": datetime.now().strftime("%Y-%m-%d %H:%M")})
+    reports.append({
+        "incident_id": incident_id,
+        "expert": expert,
+        "findings": findings,
+        "recommendations": recommendations,
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    })
     save("reports", reports)
     incidents = load("incidents")
-    for inc in incidents:
-        if inc["id"] == incident_id:
-            inc["status"], inc["assigned_to"] = "Resolved", expert
+    for incident in incidents:
+        if incident["id"] == incident_id:
+            incident["status"] = "Resolved"
+            incident["assigned_to"] = expert
     save("incidents", incidents)
 
 
 def get_report(incident_id):
-    return next((r for r in load("reports") if r["incident_id"] == incident_id), None)
+    """Return the report for an incident, or None if none exists yet."""
+    for report in load("reports"):
+        if report["incident_id"] == incident_id:
+            return report
+    return None

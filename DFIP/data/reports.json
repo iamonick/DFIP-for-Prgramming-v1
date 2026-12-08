@@ -5,5 +5,12 @@
     "findings": "so i can see ur cat ate ur mouse, thats sad innit",
     "recommendations": "dont let the cat near the mouse",
     "date": "2026-11-06 12:09"
+  },
+  {
+    "incident_id": "INC-0004",
+    "expert": "teste teste",
+    "findings": "test input",
+    "recommendations": "hekllo",
+    "date": "2026-12-06 20:41"
   }
 ]
