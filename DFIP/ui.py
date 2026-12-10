@@ -1,299 +1,972 @@
-"""Tkinter windows. Form layouts are loaded from data/layouts.json."""
+"""Database module for the Digital Forensic Investigation Portal (DFIP).
+ 
+Stores users, incidents and reports as JSON files inside the ``data``
+
+folder. It provides functions to load and save those files, to create
+
+incidents and reports, and to validate the date entered for an incident.
+
+"""
+
 import json
+
 import os
+
+import sys
+
+from datetime import date, datetime
+ 
+ 
+def app_folder():
+
+    """Return the folder the program runs from.
+ 
+    When packaged as an .exe this is the folder containing the .exe, so
+
+    the JSON data files are saved next to it and survive between runs.
+
+    When run as a normal script it is the folder containing this file.
+
+    """
+
+    if getattr(sys, "frozen", False):
+
+        return os.path.dirname(sys.executable)
+
+    return os.path.dirname(os.path.abspath(__file__))
+ 
+ 
+def resource_path(relative_path):
+
+    """Return the path of a read-only file bundled with the program.
+ 
+    A packaged .exe unpacks bundled files into a temporary folder
+
+    (sys._MEIPASS). When run as a script the normal folder is used.
+
+    """
+
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+
+    return os.path.join(base, relative_path)
+ 
+ 
+DATA_DIR = os.path.join(app_folder(), "data")
+
+FILES = {
+
+    name: os.path.join(DATA_DIR, f"{name}.json")
+
+    for name in ("users", "incidents", "reports")
+
+}
+ 
+ 
+def load(name):
+
+    """Return the list stored in the named JSON file.
+ 
+    An empty list is returned if the file is missing or not valid JSON.
+
+    """
+
+    try:
+
+        with open(FILES[name], "r", encoding="utf-8") as file:
+
+            return json.load(file)
+
+    except (FileNotFoundError, json.JSONDecodeError):
+
+        return []
+ 
+ 
+def save(name, data):
+
+    """Write ``data`` to the named JSON file, creating the folder if needed."""
+
+    os.makedirs(DATA_DIR, exist_ok=True)
+
+    with open(FILES[name], "w", encoding="utf-8") as file:
+
+        json.dump(data, file, indent=2)
+ 
+ 
+def init():
+
+    """Create empty data files and a demo expert account on first run.
+ 
+    The expert is only created when no expert exists in the user file.
+
+    """
+
+    # Imported here to avoid a circular import (auth imports database).
+
+    from auth import make_user
+ 
+    for name in FILES:
+
+        if not os.path.exists(FILES[name]):
+
+            save(name, [])
+
+    users = load("users")
+
+    if not any(user["role"] == "expert" for user in users):
+
+        users.append(make_user(
+
+            "Eve", "Expert", "expert@gcsec.com", "07000000000",
+
+            "GCSec", "Expert@123", "expert"))
+
+        save("users", users)
+ 
+ 
+def validate_incident_date(text):
+
+    """Check an incident date typed in the format YYYY-MM-DD.
+ 
+    Returns None when the date is a real calendar date that is today or
+
+    earlier. Otherwise returns a message explaining what is wrong.
+
+    """
+
+    try:
+
+        incident_date = datetime.strptime(text, "%Y-%m-%d").date()
+
+    except ValueError:
+
+        return "Use the format YYYY-MM-DD with a real calendar date."
+
+    if incident_date > date.today():
+
+        return "The incident date cannot be in the future."
+
+    return None
+ 
+ 
+def add_incident(client, fields):
+
+    """Create a new Pending incident for ``client`` and save it.
+ 
+    ``fields`` holds the values from the incident form. The new incident
+
+    dictionary is returned.
+
+    """
+
+    incidents = load("incidents")
+
+    incident = {
+
+        "id": f"INC-{len(incidents) + 1:04d}",
+
+        "client_id": client["id"],
+
+        "client_name": f"{client['forename']} {client['surname']}",
+
+        "organisation": client["organisation"],
+
+        "status": "Pending",
+
+        "assigned_to": "",
+
+        "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
+
+        **fields,
+
+    }
+
+    incidents.append(incident)
+
+    save("incidents", incidents)
+
+    return incident
+ 
+ 
+def add_report(incident_id, expert, findings, recommendations):
+
+    """Save an expert's report and mark the incident as Resolved."""
+
+    reports = load("reports")
+
+    reports.append({
+
+        "incident_id": incident_id,
+
+        "expert": expert,
+
+        "findings": findings,
+
+        "recommendations": recommendations,
+
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+
+    })
+
+    save("reports", reports)
+
+    incidents = load("incidents")
+
+    for incident in incidents:
+
+        if incident["id"] == incident_id:
+
+            incident["status"] = "Resolved"
+
+            incident["assigned_to"] = expert
+
+    save("incidents", incidents)
+ 
+ 
+def get_report(incident_id):
+
+    """Return the report for an incident, or None if none exists yet."""
+
+    for report in load("reports"):
+
+        if report["incident_id"] == incident_id:
+
+            return report
+
+    return None
+ 
+"""User interface module for the DFIP, built with Tkinter.
+ 
+Contains the login window, expert verification popup, sign-up window,
+
+client dashboard (with incident creation) and expert dashboard (with
+
+search and report writing). Form layouts are read from data/layouts.json.
+
+"""
+
+import json
+
+import os
+
 import tkinter as tk
-from datetime import datetime
+
+from functools import partial
+
 from tkinter import messagebox, ttk
-
+ 
 import algorithms as algo
+
 import auth
+
 import database as db
+ 
+with open(db.resource_path(os.path.join("data", "layouts.json")),
 
-with open(os.path.join(db.DATA_DIR, "layouts.json"), encoding="utf-8") as _f:
-    LAYOUTS = json.load(_f)
+          encoding="utf-8") as layout_file:
 
+    LAYOUTS = json.load(layout_file)
+ 
 MAX_TRIES = 3
+
 COLUMNS = ("id", "title", "organisation", "severity", "status", "created")
+ 
+ 
+def read_entry(widget):
 
+    """Return the text of an entry box with surrounding spaces removed."""
 
+    return widget.get().strip()
+ 
+ 
+def read_text(widget):
+
+    """Return the text of a multi-line box with surrounding spaces removed."""
+
+    return widget.get("1.0", "end").strip()
+ 
+ 
 def build_form(parent, fields):
-    """Build labelled inputs from a JSON field list; return {name: getter}."""
+
+    """Create labelled inputs from a JSON field list.
+ 
+    Returns a dictionary mapping each field name to a function that
+
+    returns the current value of that input.
+
+    """
+
     getters = {}
-    for r, f in enumerate(fields):
-        ttk.Label(parent, text=f["label"]).grid(row=r, column=0, sticky="ne", padx=8, pady=4)
-        if f.get("options"):
-            w = ttk.Combobox(parent, values=f["options"], state="readonly", width=28)
-            w.current(0)
-            getters[f["name"]] = w.get
-        elif f.get("multiline"):
-            w = tk.Text(parent, width=30, height=6)
-            getters[f["name"]] = lambda w=w: w.get("1.0", "end").strip()
+
+    for row, field in enumerate(fields):
+
+        ttk.Label(parent, text=field["label"]).grid(
+
+            row=row, column=0, sticky="ne", padx=8, pady=4)
+
+        if field.get("options"):
+
+            widget = ttk.Combobox(
+
+                parent, values=field["options"], state="readonly", width=28)
+
+            widget.current(0)
+
+            getters[field["name"]] = widget.get
+
+        elif field.get("multiline"):
+
+            widget = tk.Text(parent, width=30, height=6)
+
+            getters[field["name"]] = partial(read_text, widget)
+
+        elif field.get("secret"):
+
+            widget = ttk.Entry(parent, width=30, show="*")
+
+            getters[field["name"]] = widget.get
+
         else:
-            secret = f.get("secret", False)
-            w = ttk.Entry(parent, width=30, show="*" if secret else "")
-            getters[f["name"]] = (lambda w=w: w.get()) if secret else (lambda w=w: w.get().strip())
-        w.grid(row=r, column=1, padx=8, pady=4)
+
+            widget = ttk.Entry(parent, width=30)
+
+            getters[field["name"]] = partial(read_entry, widget)
+
+        widget.grid(row=row, column=1, padx=8, pady=4)
+
     return getters
-
-
+ 
+ 
 def make_tree(parent):
+
+    """Create and return the incident table."""
+
     tree = ttk.Treeview(parent, columns=COLUMNS, show="headings", height=12)
-    for c in COLUMNS:
-        tree.heading(c, text=c.title())
-        tree.column(c, width=150 if c == "title" else 100)
+
+    for column in COLUMNS:
+
+        tree.heading(column, text=column.title())
+
+        tree.column(column, width=150 if column == "title" else 100)
+
     tree.pack(fill="both", expand=True, padx=8, pady=8)
+
     return tree
-
-
+ 
+ 
 def fill_tree(tree, incidents):
+
+    """Replace the rows of the incident table with ``incidents``."""
+
     tree.delete(*tree.get_children())
-    for i in incidents:
-        tree.insert("", "end", iid=i["id"], values=[i.get(c, "") for c in COLUMNS])
 
+    for incident in incidents:
 
+        tree.insert("", "end", iid=incident["id"],
+
+                    values=[incident.get(col, "") for col in COLUMNS])
+ 
+ 
 def text_window(parent, title, body):
-    w = tk.Toplevel(parent)
-    w.title(title)
-    t = tk.Text(w, width=70, height=18, wrap="word")
-    t.insert("1.0", body)
-    t.config(state="disabled")
-    t.pack(padx=10, pady=10)
 
+    """Open a read-only window showing ``body``."""
 
+    window = tk.Toplevel(parent)
+
+    window.title(title)
+
+    box = tk.Text(window, width=70, height=18, wrap="word")
+
+    box.insert("1.0", body)
+
+    box.config(state="disabled")
+
+    box.pack(padx=10, pady=10)
+ 
+ 
 class App:
+
+    """Main application: owns the root window and the login screen."""
+ 
     def __init__(self):
+
+        """Prepare the database and show the login screen."""
+
         db.init()
+
         self.root = tk.Tk()
+
         self.root.title("GCSec - Digital Forensic Investigation Portal")
+
         self.tries = 0
+
+        self.login_get = {}
+
         self.show_login()
-
+ 
     def run(self):
+
+        """Start the Tkinter event loop."""
+
         self.root.mainloop()
-
-    # ---------- login ----------
+ 
     def show_login(self):
-        for w in self.root.winfo_children():
-            w.destroy()
+
+        """Draw the login form and reset the failed-attempt counter."""
+
+        for widget in self.root.winfo_children():
+
+            widget.destroy()
+
         self.root.deiconify()
+
         self.tries = 0
-        ttk.Label(self.root, text="DFIP Login", font=("Segoe UI", 16, "bold")).pack(pady=10)
+
+        ttk.Label(self.root, text="DFIP Login",
+
+                  font=("Segoe UI", 16, "bold")).pack(pady=10)
+
         frame = ttk.Frame(self.root)
+
         frame.pack(padx=10)
+
         self.login_get = build_form(frame, LAYOUTS["login"])
-        row = ttk.Frame(self.root)
-        row.pack(pady=12)
-        ttk.Button(row, text="Login", command=self.do_login).grid(row=0, column=0, padx=6)
-        ttk.Button(row, text="Sign Up", command=self.show_signup).grid(row=0, column=1, padx=6)
 
-    def fail(self, what="Incorrect details"):
+        buttons = ttk.Frame(self.root)
+
+        buttons.pack(pady=12)
+
+        ttk.Button(buttons, text="Login", command=self.do_login).grid(
+
+            row=0, column=0, padx=6)
+
+        ttk.Button(buttons, text="Sign Up", command=self.show_signup).grid(
+
+            row=0, column=1, padx=6)
+ 
+    def fail(self):
+
+        """Record a failed login; close the program after 3 failures."""
+
         self.tries += 1
-        left = MAX_TRIES - self.tries
-        if left <= 0:
-            messagebox.showerror("Locked", "Too many failed attempts. The form will now close.")
+
+        remaining = MAX_TRIES - self.tries
+
+        if remaining <= 0:
+
+            messagebox.showerror(
+
+                "Locked",
+
+                "Too many failed attempts. The form will now close.")
+
             self.root.destroy()
-            return False
-        messagebox.showwarning("Login failed", f"{what}. {left} attempt(s) left.")
-        return True
 
+            return
+
+        messagebox.showwarning(
+
+            "Login failed",
+
+            f"Incorrect details. {remaining} attempt(s) left.")
+ 
     def do_login(self):
-        v = {k: g() for k, g in self.login_get.items()}
-        if not all(v.values()):
+
+        """Check the login details and open the correct dashboard."""
+
+        values = {name: get() for name, get in self.login_get.items()}
+
+        if not all(values.values()):
+
             messagebox.showwarning("Missing", "Please fill in every field.")
+
             return
-        user = auth.find_user(v["forename"], v["surname"], v["email"])
-        if not (user and auth.verify_password(user, v["password"])):
+
+        user = auth.find_user(
+
+            values["forename"], values["surname"], values["email"])
+
+        if not (user and auth.verify_password(user, values["password"])):
+
             self.fail()
+
             return
+
         if user["role"] == "expert":
+
             self.expert_verify(user)
+
         else:
+
             self.root.withdraw()
+
             ClientDashboard(self, user)
-
+ 
     def expert_verify(self, user):
+
+        """Ask an expert for a one-time code and their password again.
+ 
+        The user has 3 attempts. The code is shown in a message box to
+
+        simulate delivery by email or SMS.
+
+        """
+
         code = auth.new_expert_code()
-        # Simulated delivery of the one-time code (real system: email/SMS/authenticator)
-        messagebox.showinfo("Expert verification", f"Your one-time code is: {code}\n(simulated delivery)")
-        win = tk.Toplevel(self.root)
-        win.title("Expert verification")
-        win.grab_set()
-        frame = ttk.Frame(win)
-        frame.pack(padx=12, pady=12)
-        get = build_form(frame, [{"name": "code", "label": "Extra code"},
-                                 {"name": "password", "label": "Re-enter password", "secret": True}])
-        state = {"n": 0}
 
+        messagebox.showinfo(
+
+            "Expert verification",
+
+            f"Your one-time code is: {code}\n(simulated delivery)")
+
+        window = tk.Toplevel(self.root)
+
+        window.title("Expert verification")
+
+        window.grab_set()
+
+        frame = ttk.Frame(window)
+
+        frame.pack(padx=12, pady=12)
+
+        get = build_form(frame, [
+
+            {"name": "code", "label": "Extra code"},
+
+            {"name": "password", "label": "Re-enter password",
+
+             "secret": True},
+
+        ])
+
+        attempts = {"count": 0}
+ 
         def submit():
-            if get["code"]() == code and auth.verify_password(user, get["password"]()):
-                win.destroy()
+
+            """Verify the code and password entered in the popup."""
+
+            if (get["code"]() == code
+
+                    and auth.verify_password(user, get["password"]())):
+
+                window.destroy()
+
                 self.root.withdraw()
+
                 ExpertDashboard(self, user)
+
                 return
-            state["n"] += 1
-            if state["n"] >= MAX_TRIES:
-                messagebox.showerror("Locked", "Verification failed 3 times.", parent=win)
-                win.destroy()
+
+            attempts["count"] += 1
+
+            left = MAX_TRIES - attempts["count"]
+
+            if left <= 0:
+
+                messagebox.showerror(
+
+                    "Locked", "Verification failed 3 times.", parent=window)
+
+                window.destroy()
+
                 self.root.destroy()
+
             else:
-                messagebox.showwarning("Failed", f"Incorrect. {MAX_TRIES - state['n']} attempt(s) left.", parent=win)
 
-        ttk.Button(win, text="Verify", command=submit).pack(pady=8)
+                messagebox.showwarning(
 
-    # ---------- sign up ----------
+                    "Failed", f"Incorrect. {left} attempt(s) left.",
+
+                    parent=window)
+ 
+        ttk.Button(window, text="Verify", command=submit).pack(pady=8)
+ 
     def show_signup(self):
-        win = tk.Toplevel(self.root)
-        win.title("Sign Up")
-        frame = ttk.Frame(win)
+
+        """Open the sign-up window for creating a client account."""
+
+        window = tk.Toplevel(self.root)
+
+        window.title("Sign Up")
+
+        frame = ttk.Frame(window)
+
         frame.pack(padx=12, pady=12)
+
         get = build_form(frame, LAYOUTS["signup"])
-
+ 
         def submit():
-            ok, msg = auth.register({k: g() for k, g in get.items()})
-            (messagebox.showinfo if ok else messagebox.showwarning)("Sign Up", msg, parent=win)
+
+            """Validate the form and create the account."""
+
+            ok, message = auth.register(
+
+                {name: getter() for name, getter in get.items()})
+
             if ok:
-                win.destroy()
 
-        ttk.Button(win, text="Create Account", command=submit).pack(pady=8)
+                messagebox.showinfo("Sign Up", message, parent=window)
 
+                window.destroy()
 
+            else:
+
+                messagebox.showwarning("Sign Up", message, parent=window)
+ 
+        ttk.Button(window, text="Create Account", command=submit).pack(
+
+            pady=8)
+ 
+ 
 class Dashboard:
+
+    """Base window shared by the client and expert dashboards."""
+ 
     def __init__(self, app, user, title):
-        self.app, self.user = app, user
-        self.win = tk.Toplevel(app.root)
-        self.win.title(f"{title} - {user['forename']} {user['surname']}")
-        self.win.protocol("WM_DELETE_WINDOW", self.logout)
-        self.tree = make_tree(self.win)
-        self.bar = ttk.Frame(self.win)
+
+        """Create the window, incident table and button bar."""
+
+        self.app = app
+
+        self.user = user
+
+        self.window = tk.Toplevel(app.root)
+
+        self.window.title(f"{title} - {user['forename']} {user['surname']}")
+
+        self.window.protocol("WM_DELETE_WINDOW", self.logout)
+
+        self.tree = make_tree(self.window)
+
+        self.bar = ttk.Frame(self.window)
+
         self.bar.pack(pady=6)
+ 
+    def button(self, text, command):
 
-    def button(self, text, cmd):
-        ttk.Button(self.bar, text=text, command=cmd).pack(side="left", padx=4)
+        """Add a button to the bottom bar."""
 
+        ttk.Button(self.bar, text=text, command=command).pack(
+
+            side="left", padx=4)
+ 
     def logout(self):
-        self.win.destroy()
+
+        """Close the dashboard and return to the login screen."""
+
+        self.window.destroy()
+
         self.app.show_login()
-
+ 
     def selected(self):
-        sel = self.tree.selection()
-        if not sel:
-            messagebox.showinfo("Select", "Please select an incident first.", parent=self.win)
+
+        """Return the highlighted incident, or None if none is selected."""
+
+        selection = self.tree.selection()
+
+        if not selection:
+
+            messagebox.showinfo(
+
+                "Select", "Please select an incident first.",
+
+                parent=self.window)
+
             return None
-        return next(i for i in db.load("incidents") if i["id"] == sel[0])
 
+        for incident in db.load("incidents"):
 
+            if incident["id"] == selection[0]:
+
+                return incident
+
+        return None
+ 
+ 
 class ClientDashboard(Dashboard):
+
+    """Dashboard for clients: report incidents and read finished reports."""
+ 
     def __init__(self, app, user):
+
+        """Build the filter, buttons and the first table of incidents."""
+
         super().__init__(app, user, "Client Dashboard")
-        self.filter = ttk.Combobox(self.bar, values=["All", "Upcoming (open)", "Resolved"],
-                                   state="readonly", width=16)
+
+        self.filter = ttk.Combobox(
+
+            self.bar, values=["All", "Upcoming (open)", "Resolved"],
+
+            state="readonly", width=16)
+
         self.filter.current(0)
+
         self.filter.pack(side="left", padx=4)
-        self.filter.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+
+        self.filter.bind("<<ComboboxSelected>>", lambda event: self.refresh())
+
         self.button("New Incident", self.new_incident)
+
         self.button("View Report", self.view_report)
-        self.button("Logout", self.logout)
-        self.refresh()
 
+        self.button("Logout", self.logout)
+
+        self.refresh()
+ 
     def refresh(self):
-        mine = [i for i in db.load("incidents") if i["client_id"] == self.user["id"]]
-        f = self.filter.get()
-        if f.startswith("Upcoming"):
-            mine = [i for i in mine if i["status"] != "Resolved"]
-        elif f == "Resolved":
-            mine = [i for i in mine if i["status"] == "Resolved"]
+
+        """Show this client's incidents, filtered and sorted by severity."""
+
+        mine = [inc for inc in db.load("incidents")
+
+                if inc["client_id"] == self.user["id"]]
+
+        choice = self.filter.get()
+
+        if choice.startswith("Upcoming"):
+
+            mine = [inc for inc in mine if inc["status"] != "Resolved"]
+
+        elif choice == "Resolved":
+
+            mine = [inc for inc in mine if inc["status"] == "Resolved"]
+
         fill_tree(self.tree, algo.sort_by_severity(mine))
-
+ 
     def new_incident(self):
-        win = tk.Toplevel(self.win)
-        win.title("New Incident Report")
-        frame = ttk.Frame(win)
+
+        """Open the incident form and save the incident when submitted."""
+
+        window = tk.Toplevel(self.window)
+
+        window.title("New Incident Report")
+
+        frame = ttk.Frame(window)
+
         frame.pack(padx=12, pady=12)
+
         get = build_form(frame, LAYOUTS["incident"])
-
+ 
         def submit():
-            v = {k: g() for k, g in get.items()}
-            if not all(v.values()):
-                return messagebox.showwarning("Missing", "All fields are required.", parent=win)
-            try:
-                datetime.strptime(v["incident_date"], "%Y-%m-%d")
-            except ValueError:
-                return messagebox.showwarning("Date", "Use the format YYYY-MM-DD.", parent=win)
-            inc = db.add_incident(self.user, v)
-            messagebox.showinfo("Submitted", f"Incident {inc['id']} reported.", parent=win)
-            win.destroy()
+
+            """Validate the form (including the date) and save it."""
+
+            values = {name: getter() for name, getter in get.items()}
+
+            if not all(values.values()):
+
+                messagebox.showwarning(
+
+                    "Missing", "All fields are required.", parent=window)
+
+                return
+
+            error = db.validate_incident_date(values["incident_date"])
+
+            if error:
+
+                messagebox.showwarning("Date", error, parent=window)
+
+                return
+
+            incident = db.add_incident(self.user, values)
+
+            messagebox.showinfo(
+
+                "Submitted", f"Incident {incident['id']} reported.",
+
+                parent=window)
+
+            window.destroy()
+
             self.refresh()
-
-        ttk.Button(win, text="Submit", command=submit).pack(pady=8)
-
+ 
+        ttk.Button(window, text="Submit", command=submit).pack(pady=8)
+ 
     def view_report(self):
-        inc = self.selected()
-        if not inc:
+
+        """Show the report for the selected incident, if one exists."""
+
+        incident = self.selected()
+
+        if not incident:
+
             return
-        rep = db.get_report(inc["id"])
-        if not rep:
-            return messagebox.showinfo("Not processed",
-                                       f"Status: {inc['status']}. No report available yet.", parent=self.win)
-        text_window(self.win, f"Report {inc['id']}",
-                    f"Investigator: {rep['expert']}\nDate: {rep['date']}\n\n"
-                    f"FINDINGS\n{rep['findings']}\n\nRECOMMENDATIONS\n{rep['recommendations']}")
 
+        report = db.get_report(incident["id"])
 
+        if not report:
+
+            messagebox.showinfo(
+
+                "Not processed",
+
+                f"Status: {incident['status']}. No report available yet.",
+
+                parent=self.window)
+
+            return
+
+        text_window(
+
+            self.window, f"Report {incident['id']}",
+
+            f"Investigator: {report['expert']}\nDate: {report['date']}\n\n"
+
+            f"FINDINGS\n{report['findings']}\n\n"
+
+            f"RECOMMENDATIONS\n{report['recommendations']}")
+ 
+ 
 class ExpertDashboard(Dashboard):
+
+    """Dashboard for experts: search incidents, accept cases, write reports."""
+ 
     def __init__(self, app, user):
+
+        """Build the search bar, buttons and the first table of incidents."""
+
         super().__init__(app, user, "Expert Dashboard")
-        top = ttk.Frame(self.win)
+
+        top = ttk.Frame(self.window)
+
         top.pack(fill="x", padx=8, pady=6, before=self.tree)
+
         ttk.Label(top, text="Search:").pack(side="left")
+
         self.query = tk.StringVar()
+
         entry = ttk.Entry(top, textvariable=self.query, width=40)
+
         entry.pack(side="left", padx=6)
-        entry.bind("<Return>", lambda e: self.refresh())
+
+        entry.bind("<Return>", lambda event: self.refresh())
+
         ttk.Button(top, text="Go", command=self.refresh).pack(side="left")
+
         self.button("Accept Case", self.accept)
+
         self.button("Write Report", self.write_report)
+
         self.button("Logout", self.logout)
-        self.refresh()
 
+        self.refresh()
+ 
     def refresh(self):
-        index = algo.SearchIndex(db.load("incidents"))   # hash index + bisect prefix search
-        fill_tree(self.tree, algo.sort_by_severity(index.search(self.query.get())))
 
+        """Search all incidents and show the results sorted by severity."""
+
+        index = algo.SearchIndex(db.load("incidents"))
+
+        results = index.search(self.query.get())
+
+        fill_tree(self.tree, algo.sort_by_severity(results))
+ 
     def accept(self):
-        inc = self.selected()
-        if not inc:
+
+        """Assign the selected Pending incident to this expert."""
+
+        incident = self.selected()
+
+        if not incident:
+
             return
-        if inc["status"] != "Pending":
-            return messagebox.showinfo("Accept", "Only pending incidents can be accepted.", parent=self.win)
+
+        if incident["status"] != "Pending":
+
+            messagebox.showinfo(
+
+                "Accept", "Only pending incidents can be accepted.",
+
+                parent=self.window)
+
+            return
+
         incidents = db.load("incidents")
-        for i in incidents:
-            if i["id"] == inc["id"]:
-                i["status"], i["assigned_to"] = "In Progress", f"{self.user['forename']} {self.user['surname']}"
+
+        for item in incidents:
+
+            if item["id"] == incident["id"]:
+
+                item["status"] = "In Progress"
+
+                item["assigned_to"] = (
+
+                    f"{self.user['forename']} {self.user['surname']}")
+
         db.save("incidents", incidents)
+
         self.refresh()
-
+ 
     def write_report(self):
-        inc = self.selected()
-        if not inc:
+
+        """Open the report form for the selected incident."""
+
+        incident = self.selected()
+
+        if not incident:
+
             return
-        if inc["status"] == "Resolved":
-            return messagebox.showinfo("Done", "A report already exists for this incident.", parent=self.win)
-        win = tk.Toplevel(self.win)
-        win.title(f"Report for {inc['id']}")
-        ttk.Label(win, text=f"{inc['title']} ({inc['severity']}) - {inc['organisation']}").pack(pady=6)
-        ttk.Label(win, text="Findings").pack()
-        findings = tk.Text(win, width=60, height=8)
+
+        if incident["status"] == "Resolved":
+
+            messagebox.showinfo(
+
+                "Done", "A report already exists for this incident.",
+
+                parent=self.window)
+
+            return
+
+        window = tk.Toplevel(self.window)
+
+        window.title(f"Report for {incident['id']}")
+
+        ttk.Label(
+
+            window,
+
+            text=(f"{incident['title']} ({incident['severity']}) - "
+
+                  f"{incident['organisation']}")).pack(pady=6)
+
+        ttk.Label(window, text="Findings").pack()
+
+        findings = tk.Text(window, width=60, height=8)
+
         findings.pack(padx=10)
-        ttk.Label(win, text="Recommendations").pack()
-        recs = tk.Text(win, width=60, height=5)
-        recs.pack(padx=10)
 
+        ttk.Label(window, text="Recommendations").pack()
+
+        recommendations = tk.Text(window, width=60, height=5)
+
+        recommendations.pack(padx=10)
+ 
         def submit():
-            f, r = findings.get("1.0", "end").strip(), recs.get("1.0", "end").strip()
-            if not f or not r:
-                return messagebox.showwarning("Missing", "Both sections are required.", parent=win)
-            db.add_report(inc["id"], f"{self.user['forename']} {self.user['surname']}", f, r)
-            win.destroy()
-            self.refresh()
 
-        ttk.Button(win, text="Submit Report", command=submit).pack(pady=8)
+            """Save the report and resolve the incident."""
+
+            found = read_text(findings)
+
+            advice = read_text(recommendations)
+
+            if not found or not advice:
+
+                messagebox.showwarning(
+
+                    "Missing", "Both sections are required.", parent=window)
+
+                return
+
+            expert = f"{self.user['forename']} {self.user['surname']}"
+
+            db.add_report(incident["id"], expert, found, advice)
+
+            window.destroy()
+
+            self.refresh()
+ 
+        ttk.Button(window, text="Submit Report", command=submit).pack(
+
+            pady=8)
+ 
